@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gastos da Casa</title>
+<style>
+:root{font:16px system-ui;color:#192438;background:#f0f4fa;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}main{max-width:1120px;margin:auto;padding:32px 20px}
+header,.toolbar,.metric,.split{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:clamp(2rem,5vw,3.4rem);letter-spacing:-.06em}h2{font-size:1.1rem}
+.brand{color:#23558c;font-weight:700}.card{background:white;border:1px solid #dce5f0;border-radius:20px;padding:22px;margin-top:16px}
+.hero{background:#173456;color:white}.hero strong,.metric strong{font-size:clamp(1.55rem,4vw,2.8rem);letter-spacing:-.04em}
+.hero p{color:#b9cde6}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.grid .card{min-width:0}
+button,input{font:inherit;border-radius:10px;padding:10px 14px;border:1px solid #a8b9cc}
+button{cursor:pointer;background:#23558c;color:white;border-color:#23558c;font-weight:650}button.secondary{background:white;color:#23558c}
+label{display:grid;gap:6px}form{display:flex;align-items:end;flex-wrap:wrap;gap:12px;margin-top:16px}
+#status{min-height:24px;margin-top:12px;color:#465973}#status.error{color:#9e2432}
+.list{list-style:none;padding:0;margin:10px 0 0}.list li{padding:12px 0;border-bottom:1px solid #e2e8f1}.list li:last-child{border:0}
+small{color:#52657d;display:block;margin-top:4px}.track{height:6px;border-radius:8px;background:#e5edf8;margin-top:8px;overflow:hidden}.bar{height:100%;background:#3673b5}
+.table{overflow:auto}table{width:100%;border-collapse:collapse;margin-top:12px;text-align:left}td,th{padding:12px 10px;border-bottom:1px solid #e2e8f1}td:last-child,th:last-child{text-align:right;white-space:nowrap}
+[hidden]{display:none!important}@media(max-width:650px){.grid{grid-template-columns:1fr}main{padding:22px 14px}}
+</style>
+<main>
+<header><div><p class="brand">Gastos da Casa</p><h1>Painel de gastos</h1></div><button id="logout" class="secondary" hidden>Sair</button></header>
+<p id="status" role="status"></p>
+<section id="login" class="card" hidden>
+<h2>Entrar com convite</h2>
+<form id="join"><label>Nome do participante<input id="name" required maxlength="100"></label>
+<label>Convite<input id="code" type="password" required autocomplete="off"></label><button>Entrar</button></form>
+</section>
+<section id="dashboard" hidden>
+<div class="toolbar card"><label>Mês<input id="month" type="month" required></label><div class="split"><button id="backup" class="secondary">Baixar backup do banco</button><button id="refresh">Atualizar</button></div></div>
+<section class="card hero split"><div><p>Total pago no mês</p><strong id="total"></strong></div><p id="count"></p></section>
+<div class="grid">
+<section class="card"><h2>Gastos por categoria</h2><ul id="categories" class="list"></ul></section>
+<section class="card"><div class="metric"><h2>Em aberto até o fim do mês</h2><strong id="dueTotal"></strong></div><ul id="bills" class="list"></ul></section>
+</div>
+<section class="card"><div class="toolbar"><h2>Extrato do mês</h2><label>Buscar lançamento<input id="search" type="search"></label></div>
+<div class="table"><table><thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Pessoa</th><th>Valor</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const key = 'custos.dashboard.session';
+let token = sessionStorage.getItem(key) || '', snapshot, loading = false;
+const money = cents => new Intl.NumberFormat('pt-BR', {style:'currency',currency:'BRL'}).format(cents / 100);
+const date = iso => iso.split('-').reverse().join('/');
+const amount = r => r.amount_cents || 0;
+const sum = rows => rows.reduce((total,r) => total + amount(r),0);
+const monthParts = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit'}).formatToParts();
+$('month').value = monthParts.find(p=>p.type==='year').value + '-' + monthParts.find(p=>p.type==='month').value;
+function status(message,error=false){$('status').textContent=message;$('status').classList.toggle('error',error)}
+function view(){ $('login').hidden=!!token; $('dashboard').hidden=!token; $('logout').hidden=!token }
+async function request(path, options={}){
+ const headers = new Headers(options.headers);
+ if(token) headers.set('Authorization','Bearer '+token);
+ const response=await fetch(path,{...options,headers,cache:'no-store',redirect:'error'});
+ if(!response.ok){const data=await response.json().catch(()=>({}));const error=new Error(data.error||'HTTP '+response.status);error.status=response.status;throw error}
+ return response.json();
+}
+function node(tag,text){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;return el}
+function line(list,title,value,detail,ratio){
+ const li=node('li'), row=node('div');row.className='split';row.append(node('span',title),node('strong',value));li.append(row);
+ if(detail)li.append(node('small',detail));
+ if(ratio>0){const track=node('div'),bar=node('div');track.className='track';bar.className='bar';bar.style.width=Math.min(100,ratio*100)+'%';track.append(bar);li.append(track)}
+ list.append(li);
+}
+function render(){
+ if(!snapshot||!$('month').value)return;
+ const month=$('month').value, records=snapshot.records||{};
+ const ledger=Object.values(records).filter(r=>!r.deleted&&['expense','bill','installment'].includes(r.kind));
+ const paid=ledger.filter(r=>r.paid_on?.startsWith(month)).sort((a,b)=>b.paid_on.localeCompare(a.paid_on));
+ const open=ledger.filter(r=>!r.paid_on&&r.due_on&&r.due_on.slice(0,7)<=month).sort((a,b)=>a.due_on.localeCompare(b.due_on));
+ const category=id=>records[id]?.name||'Sem categoria';
+ $('total').textContent=money(sum(paid));$('count').textContent=paid.length+' movimentações';$('dueTotal').textContent=money(sum(open));
+ const categories=new Map();
+ for(const r of paid)categories.set(r.category,(categories.get(r.category)||0)+amount(r));
+ $('categories').replaceChildren();
+ for(const [id,value] of [...categories].sort((a,b)=>b[1]-a[1]))line($('categories'),category(id),money(value),null,sum(paid)?value/sum(paid):0);
+ if(!paid.length)$('categories').append(node('li','Nenhum gasto pago neste mês.'));
+ $('bills').replaceChildren();
+ for(const r of open.slice(0,5))line($('bills'),r.name||category(r.category),amount(r)?money(amount(r)):'A confirmar',date(r.due_on));
+ if(open.length>5)$('bills').append(node('li','Mais '+(open.length-5)+' contas no período.'));
+ if(!open.length)$('bills').append(node('li','Nenhuma conta em aberto no período.'));
+ const query=$('search').value.trim().toLocaleLowerCase('pt-BR');
+ $('rows').replaceChildren();
+ for(const r of paid){
+  const fields=[date(r.paid_on),r.name||category(r.category),category(r.category),snapshot.members?.[r.paid_by]||'—',money(amount(r))];
+  if(!fields.join(' ').toLocaleLowerCase('pt-BR').includes(query))continue;
+  const tr=node('tr');tr.append(...fields.map(v=>node('td',v)));$('rows').append(tr);
+ }
+ if(!$('rows').children.length){const tr=node('tr'), cell=node('td','Nenhum lançamento encontrado.');cell.colSpan=5;tr.append(cell);$('rows').append(tr)}
+}
+async function refresh(){
+ if(!token||loading)return;
+ loading=true;
+ const active=token;
+ try{const result=await request('/v1/sync');if(token!==active)return;snapshot=result;render();status('Atualizado às '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}))}
+ catch(error){if(token!==active)return;if(error.status===401)signOut();status(error.message,true)}
+ finally{loading=false}
+}
+$('backup').onclick = async () => {
+ const button = $('backup');
+ button.disabled = true;
+ button.textContent = 'Gerando backup…';
+ try {
+  const response = await fetch('/v1/backup', {
+   headers: {Authorization: 'Bearer ' + token}, cache: 'no-store', redirect: 'error'
+  });
+  if (!response.ok) throw new Error('Falha ao gerar backup (HTTP ' + response.status + ').');
+  const url = URL.createObjectURL(await response.blob());
+  const link = node('a');
+  link.href = url;
+  link.download = response.headers.get('Content-Disposition')?.match(/filename=(custos-[0-9-]+\.db)/)?.[1] || 'custos.db';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+ } catch (error) {
+  status(error.message, true);
+ } finally {
+  button.disabled = false;
+  button.textContent = 'Baixar backup do banco';
+ }
+};
+function signOut(){token='';snapshot=null;sessionStorage.removeItem(key);view();status('')}
+$('join').addEventListener('submit',async event=>{
+ event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;
+ try{
+  const result=await request('/v1/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('name').value,code:$('code').value})});
+  token=result.token;sessionStorage.setItem(key,token);$('code').value='';view();await refresh();
+ }catch(error){status(error.message,true)}finally{button.disabled=false}
+});
+$('logout').onclick=signOut;$('refresh').onclick=refresh;$('month').onchange=render;$('search').oninput=render;
+view();refresh();setInterval(()=>{if(!document.hidden)refresh()},30000);
+</script>
+</html>
