@@ -140,3 +140,51 @@ func TestServerLifecycle(t *testing.T) {
 		t.Fatal("missing restored expense")
 	}
 }
+
+func TestSavings(t *testing.T) {
+	a, err := openApp(filepath.Join(t.TempDir(), "savings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.db.close()
+	h := a.routes()
+	var session map[string]string
+	call := func(method, path string, body any, status int) []byte {
+		data, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+session["token"])
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%d: %s", w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	if err := json.Unmarshal(call("POST", "/v1/join", map[string]string{"name": "Android"}, 201), &session); err != nil {
+		t.Fatal(err)
+	}
+	sync := func(x record, status int) {
+		call("POST", "/v1/sync", map[string]any{"operation_id": token(), "records": []record{x}}, status)
+	}
+	p := record{ID: "challenge-1", Name: "Viagem", Kind: "challenge", Due: "2027-01-01", End: "2027-01-04", Weekdays: true, Amount: 300, Plan: "100,201"}
+	sync(p, 400)
+	p.Plan = "100,200"
+	sync(p, 200)
+	r := record{ID: p.ID + "_2027-01-04", Parent: p.ID, Kind: "reserve", Due: "2027-01-04", Paid: "2026-12-30", Payer: session["member_id"], Amount: 100}
+	sync(r, 400)
+	r.Amount = 200
+	sync(r, 200)
+	sync(r, 409)
+	check := func(want int64) {
+		var result map[string]any
+		json.Unmarshal(call("GET", "/v1/summary?month=2026-12", nil, 200), &result)
+		if result["reserved_cents"] != float64(want) || result["paid_cents"] != float64(0) || len(a.state.ledger()) != 0 {
+			t.Fatal(result)
+		}
+	}
+	check(200)
+	r.Version = 1
+	r.Paid = ""
+	sync(r, 200)
+	check(0)
+}

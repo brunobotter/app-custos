@@ -33,6 +33,9 @@ type record struct {
 	Count       int    `json:"installments,omitempty"`
 	Principal   int64  `json:"principal_cents,omitempty"`
 	Deleted     bool   `json:"deleted,omitempty"`
+	End         string `json:"end_on,omitempty"`
+	Weekdays    bool   `json:"weekdays,omitempty"`
+	Plan        string `json:"plan,omitempty"`
 }
 type problem struct {
 	status  int
@@ -136,7 +139,7 @@ func (a *app) join(w http.ResponseWriter, r *http.Request) {
 	id, credential := token(), token()
 	err := a.update(func(s *state) error {
 		key := digest([]byte(req.Code))
-		if !s.Invites[key].After(time.Now()) {
+		if req.Code != "" && !s.Invites[key].After(time.Now()) {
 			return problem{401, "convite inválido ou expirado"}
 		}
 		delete(s.Invites, key)
@@ -223,6 +226,10 @@ func validate(s *state, x record) error {
 		}
 	}
 	switch x.Kind {
+	case "challenge":
+		return validateChallenge(x)
+	case "reserve":
+		return validateReserve(s, x)
 	case "category", "loan", "recurring":
 		if strings.TrimSpace(x.Name) == "" {
 			return invalid("informe o nome")
@@ -310,6 +317,9 @@ func (a *app) mutate(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		for _, x := range req.Records {
 			old, exists := s.Records[x.ID]
+			if (x.Kind == "challenge" && exists) || (x.Kind == "reserve" && x.Deleted) {
+				return invalid("plano fixo: desmarque o depósito para desfazer")
+			}
 			if old.Version != x.Version || (old.Deleted && (x.Kind != "expense" || x.Deleted)) {
 				return problem{409, "versão desatualizada: " + x.ID}
 			}
@@ -452,7 +462,59 @@ func (a *app) summary(w http.ResponseWriter, r *http.Request, _ string) {
 			}
 		}
 	}
-	respond(w, 200, map[string]any{"month": month, "paid_cents": paid, "pending_cents": pending, "pending_without_amount": unknown, "by_category": categories, "by_payer": payers})
+	var reserved int64
+	for _, x := range a.state.Records {
+		if x.Kind == "reserve" && strings.HasPrefix(x.Paid, month+"-") {
+			reserved += x.Amount
+		}
+	}
+	respond(w, 200, map[string]any{"month": month, "reserved_cents": reserved, "paid_cents": paid, "pending_cents": pending, "pending_without_amount": unknown, "by_category": categories, "by_payer": payers})
+}
+
+func validateChallenge(x record) error {
+	start, err := parseDate(x.Due)
+	end, e := parseDate(x.End)
+	if err != nil || e != nil || end.Before(start) || end.After(start.AddDate(1, 0, 0).AddDate(0, 0, -1)) || end.Year() > 2200 || strings.TrimSpace(x.Name) == "" || x.Amount == 0 || x.Paid != "" || len(x.ID) > 89 || len(x.Plan) > 6000 {
+		return invalid("desafio inválido")
+	}
+	values := strings.Split(x.Plan, ",")
+	left := x.Amount
+	for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
+		if x.Weekdays && (d.Weekday() == time.Saturday || d.Weekday() == time.Sunday) {
+			continue
+		}
+		if len(values) == 0 {
+			return invalid("faltam depósitos")
+		}
+		v, err := strconv.ParseInt(values[0], 10, 64)
+		if err != nil || v <= 0 || v > left {
+			return invalid("valor inválido")
+		}
+		left -= v
+		values = values[1:]
+	}
+	if left != 0 || len(values) != 0 {
+		return invalid("plano diferente da meta")
+	}
+	return nil
+}
+
+func validateReserve(s *state, x record) error {
+	p := s.Records[x.Parent]
+	if p.Kind != "challenge" || x.ID != p.ID+"_"+x.Due || x.Due < p.Due || x.Due > p.End || (x.Paid != "" && s.Members[x.Payer].Name == "") {
+		return invalid("reserva inválida")
+	}
+	d, _ := parseDate(p.Due)
+	for _, v := range strings.Split(p.Plan, ",") {
+		for p.Weekdays && (d.Weekday() == time.Saturday || d.Weekday() == time.Sunday) {
+			d = d.AddDate(0, 0, 1)
+		}
+		if d.Format("2006-01-02") == x.Due && strconv.FormatInt(x.Amount, 10) == v {
+			return nil
+		}
+		d = d.AddDate(0, 0, 1)
+	}
+	return invalid("depósito fora do plano")
 }
 func csvSafe(s string) string {
 	trimmed := strings.TrimLeft(s, " \t\r\n")

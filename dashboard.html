@@ -24,9 +24,9 @@ small{color:#52657d;display:block;margin-top:4px}.track{height:6px;border-radius
 <header><div><p class="brand">Gastos da Casa</p><h1>Painel de gastos</h1></div><button id="logout" class="secondary" hidden>Sair</button></header>
 <p id="status" role="status"></p>
 <section id="login" class="card" hidden>
-<h2>Entrar com convite</h2>
+<h2>Entrar no Custos</h2>
 <form id="join"><label>Nome do participante<input id="name" required maxlength="100"></label>
-<label>Convite<input id="code" type="password" required autocomplete="off"></label><button>Entrar</button></form>
+<button>Entrar</button></form>
 </section>
 <section id="dashboard" hidden>
 <div class="toolbar card"><label>Mês<input id="month" type="month" required></label><div class="split"><button id="backup" class="secondary">Baixar backup do banco</button><button id="refresh">Atualizar</button></div></div>
@@ -125,8 +125,8 @@ function signOut(){token='';snapshot=null;sessionStorage.removeItem(key);view();
 $('join').addEventListener('submit',async event=>{
  event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;
  try{
-  const result=await request('/v1/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('name').value,code:$('code').value})});
-  token=result.token;sessionStorage.setItem(key,token);$('code').value='';view();await refresh();
+  const result=await request('/v1/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('name').value})});
+  token=result.token;sessionStorage.setItem(key,token);view();await refresh();
  }catch(error){status(error.message,true)}finally{button.disabled=false}
 });
 $('logout').onclick=signOut;$('refresh').onclick=refresh;$('month').onchange=render;$('search').oninput=render;

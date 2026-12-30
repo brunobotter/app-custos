@@ -10,10 +10,9 @@ go build -o custos.exe .
 .\custos.exe
 ```
 
-Em outro PowerShell aberto na mesma pasta, rode duas vezes o comando abaixo. Cada resultado é um convite diferente, válido por 24 horas e de uso único.
+Verifique o servidor em outro PowerShell. O cadastro é livre para quem alcançar a API. Mantenha o servidor na rede privada, pois novos participantes podem consultar e alterar os dados compartilhados e baixar backups.
 
 ```powershell
-.\custos.exe -invite
 Invoke-RestMethod http://127.0.0.1:8085/health
 ```
 
@@ -24,7 +23,7 @@ Para expor aos dois celulares por rede privada, instale e conecte os aparelhos e
 | Método | Caminho | Comportamento |
 | --- | --- | --- |
 | GET | /health | Retorna o estado do processo. |
-| POST | /v1/join | Recebe name e code. Retorna member_id e token. Guarde o token no armazenamento protegido do aparelho. |
+| POST | /v1/join | Recebe name. O code é opcional para compatibilidade. Retorna member_id e token. Guarde o token no armazenamento protegido do aparelho. |
 | GET | /v1/sync | Retorna generation, revision, member_id, members e records. As duas últimas coleções são objetos indexados por ID. Envie generation e revision como parâmetros para obter 204 quando a cópia local estiver atualizada. |
 | POST | /v1/sync | Envia operation_id e records. A lista inteira é aplicada numa transação. O resultado contém revision. |
 | GET | /v1/summary?month=2026-11 | Total pago no mês, pendências no fechamento, quantidade sem valor, totais por categoria e por pagador. |
@@ -82,11 +81,9 @@ Encerre o servidor nativo antes de subir o Compose. A API no contêiner usa o me
 ```powershell
 docker compose up -d --build
 Invoke-RestMethod http://127.0.0.1:8085/health
-docker compose exec api custos -invite
-docker compose exec api custos -invite
 ```
 
-Use um convite por aparelho. Para revogar um aparelho, execute `docker compose exec api custos -revoke ID_DO_PARTICIPANTE`.
+Para revogar a sessão atual de um aparelho (o recadastro continua disponível), execute `docker compose exec api custos -revoke ID_DO_PARTICIPANTE`.
 
 Para gerar e conferir uma cópia pela versão Docker, use um nome novo:
 
@@ -100,8 +97,12 @@ A pasta `backups` do Windows recebe os arquivos. O agendamento de backup do modo
 
 ## Android
 
-Abra a pasta `custos` no Android Studio e execute o app. No emulador, use `http://10.0.2.2:8085` na versão debug. Nos celulares, use o endereço HTTPS fornecido pelo Tailscale Serve. Informe o nome e um convite por celular. A primeira sincronização baixa os participantes e as categorias. Uma sessão debug do emulador que usava a porta 8080 passa automaticamente à porta 8085 ao atualizar o app.
+Abra a pasta `custos` no Android Studio e execute o app. No emulador, use `http://10.0.2.2:8085` na versão debug. Nos celulares, use o endereço HTTPS fornecido pelo Tailscale Serve. O app abre no painel local. Para compartilhar os registros, abra Configurações → Conectar ao servidor. Atualize o servidor antes do app. A primeira sincronização baixa os participantes e as categorias. Uma sessão debug do emulador que usava a porta 8080 passa automaticamente à porta 8085 ao atualizar o app.
 
 Para testar a fila, cadastre um gasto após a primeira sincronização, com o aparelho em modo avião. Desative o modo avião, espere o contador de pendências zerar e toque em **Sincronizar** no outro aparelho. Nos conflitos de versão, o aplicativo apresenta as versões envolvidas e permite escolher qual alteração manter.
 
 Em empréstimos, `principal_cents` registra opcionalmente o valor recebido. Os totais continuam calculados pelas parcelas. Uma despesa excluída pode ser recuperada com a versão atual do registro excluído.
+
+## Desafios
+
+Cada desafio é um registro `challenge` no mesmo estado SQLite, com início, fim inclusivo, filtro de dias úteis e plano em centavos na ordem dos dias elegíveis. Cada quadradinho usa um registro `reserve` identificado pelo ID do desafio e a data prevista. Desmarcar limpa a data de pagamento. A meta mensal usa a data prevista e o resumo financeiro usa a data efetiva (`reserved_cents`). Reservas não entram no CSV de gastos. O disponível usa o limite mensal definido no aparelho. Lembretes são locais, sujeitos ao agendamento do Android, no horário de Brasília.

@@ -3,6 +3,14 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Keep generated files out of OneDrive so Gradle can replace them during builds.
+if (rootDir.toPath().any { it.toString().startsWith("OneDrive", ignoreCase = true) }) {
+    providers.environmentVariable("LOCALAPPDATA").orNull?.let { local ->
+        val checkout = rootDir.absolutePath.hashCode().toUInt().toString(16)
+        layout.buildDirectory.set(file("$local/Custos/build/$checkout/app"))
+    }
+}
+
 android {
     namespace = "br.com.brunobotter.odonto.meriti.custos"
     compileSdk {
@@ -15,8 +23,8 @@ android {
         applicationId = "br.com.brunobotter.odonto.meriti.custos"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

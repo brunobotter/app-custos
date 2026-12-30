@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 class BillReminderWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         val state = Household(applicationContext).read()
-        if (!state.has("token")) return Result.success()
+        if (!state.has("member_id")) return Result.success()
         val settings = applicationContext.getSharedPreferences(
             "dashboard_" + state.getString("member_id"), Context.MODE_PRIVATE
         )
@@ -33,6 +33,7 @@ class BillReminderWorker(context: Context, params: WorkerParameters) : Worker(co
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Vencimentos", NotificationManager.IMPORTANCE_DEFAULT))
         if (!manager.areNotificationsEnabled()) return Result.success()
+        checkChallenges(manager, records)
         val tomorrow = today().plusDays(1).toString()
         records.forEach { (id, row) ->
             if (row.optBoolean("deleted") || row.optString("paid_on").isNotEmpty()) {
@@ -68,12 +69,43 @@ class BillReminderWorker(context: Context, params: WorkerParameters) : Worker(co
         return Result.success()
     }
 
+    private fun checkChallenges(manager: NotificationManager, records: Map<String, JSONObject>) {
+        val prefs = applicationContext.getSharedPreferences("challenge_reminders", Context.MODE_PRIVATE)
+        val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("America/Sao_Paulo"))
+        val day = now.toLocalDate()
+        val channel = "savings"
+        manager.createNotificationChannel(NotificationChannel(channel, "Desafios", NotificationManager.IMPORTANCE_DEFAULT))
+        val deposits = records.values.filter { it.optString("kind") == "reserve" && it.optString("paid_on").isNotEmpty() }
+            .groupBy { it.optString("parent_id") }
+        for ((id, plan) in records) {
+            if (plan.optString("kind") != "challenge") continue
+            val time = prefs.getString(id, "").orEmpty()
+            val paid = deposits[id].orEmpty()
+            if (time.isEmpty() || day.toString() !in plan.getString("due_on")..plan.getString("end_on") ||
+                (plan.optBoolean("weekdays") && day.dayOfWeek.value > 5) ||
+                paid.any { it.optString("paid_on") == day.toString() } ||
+                paid.sumOf { it.optLong("amount_cents") } >= plan.getLong("amount_cents")) {
+                manager.cancel(id, 1)
+                continue
+            }
+            if (now.toLocalTime() < java.time.LocalTime.parse(time) || prefs.getString("sent_$id", "") == day.toString()) continue
+            val intent = Intent(applicationContext, MainActivity::class.java)
+                .setData(Uri.fromParts("custos-challenge", id, null)).putExtra("bill_id", "challenges")
+            manager.notify(id, 1, NotificationCompat.Builder(applicationContext, channel)
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(plan.getString("name"))
+                .setContentText("Ainda não houve reserva hoje. Quer sortear um valor?")
+                .setContentIntent(PendingIntent.getActivity(applicationContext, 0, intent, PendingIntent.FLAG_IMMUTABLE))
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).build())
+            prefs.edit().putString("sent_$id", day.toString()).apply()
+        }
+    }
+
     companion object {
         private const val CHANNEL = "bill-due"
         internal fun schedule(context: Context) {
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                CHANNEL, ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<BillReminderWorker>(4, TimeUnit.HOURS).build()
+                CHANNEL, ExistingPeriodicWorkPolicy.UPDATE,
+                PeriodicWorkRequestBuilder<BillReminderWorker>(15, TimeUnit.MINUTES).build()
             )
         }
     }

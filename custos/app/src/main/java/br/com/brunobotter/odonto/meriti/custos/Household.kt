@@ -82,7 +82,21 @@ internal class Household(private val context: Context) {
         }
     }
 
-    fun join(server: String, name: String, code: String) {
+    fun initialize(): JSONObject = synchronized(fileLock) {
+        val state = read()
+        if (!state.has("member_id")) {
+            val id = UUID.randomUUID().toString()
+            val category = JSONObject().put("id", UUID.randomUUID().toString())
+                .put("version", 0).put("kind", "category").put("name", "Outros")
+            state.put("member_id", id).put("snapshot", JSONObject()
+                .put("members", JSONObject().put(id, "Eu")).put("records", JSONObject()))
+                .put("queue", JSONArray().put(operation(listOf(category))))
+            save(state)
+        }
+        state
+    }
+
+    private fun join(server: String) {
         val uri = URI(server.trim().trimEnd('/'))
         require(uri.host != null && uri.userInfo == null && uri.path.isEmpty() &&
             uri.query == null && uri.fragment == null &&
@@ -92,13 +106,35 @@ internal class Household(private val context: Context) {
         }
         val state = JSONObject().put("server", uri.toString())
         val response = JSONObject(request(state, "/v1/join",
-            JSONObject().put("name", name.trim()).put("code", code.trim())))
+            JSONObject().put("name", android.os.Build.MODEL.take(24).ifBlank { "Celular" })))
         state.put("token", response.getString("token")).put("member_id", response.getString("member_id"))
-        synchronized(fileLock) { save(state) }
+        val snapshot = JSONObject(request(state, "/v1/sync"))
+        synchronized(fileLock) {
+            val local = read()
+            val old = local.getString("member_id")
+            val member = state.getString("member_id")
+            val queue = local.getJSONArray("queue")
+            val first = queue.getJSONObject(0).getJSONArray("records").getJSONObject(0)
+            val other = snapshot.getJSONObject("records").entries().map { it.second as JSONObject }
+                .firstOrNull { it.optString("kind") == "category" && !it.optBoolean("deleted") && it.optString("name") == "Outros" }
+            if (other != null) queue.remove(0)
+            queue.objects().forEach { op ->
+                op.getJSONArray("records").objects().forEach { row ->
+                    for (field in listOf("paid_by", "responsible_id", "created_by"))
+                        if (row.optString(field) == old) row.put(field, member)
+                    if (other != null && row.optString("category") == first.getString("id"))
+                        row.put("category", other.getString("id"))
+                    if (other != null && row.optString("id") == first.getString("id"))
+                        row.put("id", other.getString("id")).put("version", other.getLong("version"))
+                }
+            }
+            save(state.put("snapshot", snapshot).put("queue", queue))
+        }
         schedule()
     }
 
     fun changeServer(address: String) {
+        if (!read().has("token")) return join(address)
         val uri = URI(address.trim().trimEnd('/'))
         require(uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
             uri.path.isEmpty() && uri.query == null && uri.fragment == null) {
@@ -128,6 +164,13 @@ internal class Household(private val context: Context) {
         synchronized(fileLock) {
             val state = read()
             val queue = state.optJSONArray("queue") ?: JSONArray()
+            if (!state.has("token") || records.any { it.optString("kind") == "reserve" }) {
+                val latest = queue.objects().flatMap { it.getJSONArray("records").objects() }
+                    .associateBy { it.getString("id") }
+                records.forEach { row ->
+                    latest[row.getString("id")]?.let { row.put("version", it.optLong("version") + 1) }
+                }
+            }
             queue.put(operation(records))
             save(state.put("queue", queue))
         }
@@ -155,6 +198,7 @@ internal class Household(private val context: Context) {
     }
 
     fun schedule() {
+        if (!read().has("token")) return
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()

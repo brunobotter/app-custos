@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         reminderTarget = intent.getStringExtra("bill_id")
         BillReminderWorker.schedule(this)
         household = Household(applicationContext)
-        state = household.read()
+        state = household.initialize()
         WorkManager.getInstance(this).getWorkInfosForUniqueWorkLiveData("household-sync")
             .observe(this) { state = household.read() }
         enableEdgeToEdge()
@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
                 Scaffold { padding ->
                     Column(Modifier.padding(padding).padding(horizontal = 16.dp).fillMaxSize()) {
                         if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)
-                        if (state.has("token")) Dashboard() else Login()
+                        Dashboard()
                     }
                 }
             }
@@ -131,23 +131,6 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Login() {
-        var server by remember { mutableStateOf("") }
-        var name by remember { mutableStateOf("") }
-        var code by remember { mutableStateOf("") }
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Gastos da Casa", style = MaterialTheme.typography.headlineMedium)
-            Field(server, { server = it }, "URL do servidor")
-            Field(name, { name = it }, "Seu nome")
-            Field(code, { code = it }, "Convite")
-            Button(onClick = { execute { household.join(server, name, code) } },
-                enabled = !busy && server.isNotBlank() && name.isNotBlank() && code.isNotBlank()) {
-                Text("Conectar")
-            }
-        }
-    }
-
-    @Composable
     private fun ColumnScope.Dashboard() {
         var tab by remember { mutableIntStateOf(0) }
         var month by remember { mutableStateOf(YearMonth.from(today())) }
@@ -166,7 +149,7 @@ class MainActivity : ComponentActivity() {
         val snapshot = state.optJSONObject("snapshot")
         val members = snapshot?.optJSONObject("members")?.entries()?.associate { it.first to it.second.toString() }.orEmpty()
         val queue = (state.optJSONArray("queue") ?: JSONArray()).objects()
-        val pendingIds = queue.flatMap { it.getJSONArray("records").objects() }.map { it.getString("id") }.toSet()
+        val pendingIds = if (!state.has("token")) emptySet() else queue.flatMap { it.getJSONArray("records").objects() }.map { it.getString("id") }.toSet()
         val records = snapshot?.optJSONObject("records")?.entries()
             ?.associate { it.first to (it.second as JSONObject) }?.toMutableMap() ?: mutableMapOf()
         queue.forEach { operation ->
@@ -201,6 +184,7 @@ class MainActivity : ComponentActivity() {
         var editLimit by remember { mutableStateOf(false) }
         LaunchedEffect(reminderTarget, rows) {
             val id = reminderTarget ?: return@LaunchedEffect
+            if (id == "challenges") { tab = 4; reminderTarget = null; return@LaunchedEffect }
             tab = 2
             rows.firstOrNull { it.optString("id") == id }?.let {
                 form = it
@@ -213,12 +197,12 @@ class MainActivity : ComponentActivity() {
             .sortedByDescending { it.optString("paid_on") }
         Surface(color = colors.background, contentColor = colors.primary, shape = MaterialTheme.shapes.medium) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Home, null)
-                Text(if (tab == 4) "Configurações" else "Gastos da Casa",
+                Icon(if (tab == 4) dashboardIcons[4] else Icons.Outlined.Home, null)
+                Text(if (tab == 5) "Configurações" else if (tab == 4) "Desafios" else "Gastos da Casa",
                     Modifier.weight(1f).padding(start = 9.dp), style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold)
-                IconButton(onClick = { tab = if (tab == 4) 0 else 4 }) {
-                    Icon(Icons.Outlined.Settings, if (tab == 4) "Voltar ao início" else "Configurações")
+                IconButton(onClick = { tab = if (tab == 5) 0 else 5 }) {
+                    Icon(Icons.Outlined.Settings, if (tab == 5) "Voltar ao início" else "Configurações")
                 }
             }
         }
@@ -231,7 +215,7 @@ class MainActivity : ComponentActivity() {
             snapshot == null -> "Aguardando sincronização"
             else -> "Sincronizar agora"
         }
-        if (queue.isNotEmpty() || snapshot == null || state.optString("error").isNotEmpty() || tab == 4) TextButton(enabled = !busy, onClick = { execute { household.sync(retryRejected) } }) {
+        if (state.has("token") && (queue.isNotEmpty() || snapshot == null || state.optString("error").isNotEmpty() || tab == 5)) TextButton(enabled = !busy, onClick = { execute { household.sync(retryRejected) } }) {
             Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(syncLabel, style = MaterialTheme.typography.labelMedium)
@@ -256,7 +240,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+        if (tab == 4) Challenges(records, self, busy, Modifier.weight(1f), { row ->
+            execute { household.enqueue(listOf(row)) }
+        }, {
+            if (android.os.Build.VERSION.SDK_INT >= 33) notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }) else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (tab in 1..3) item {
                 Text(dashboardTabs[tab], style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
@@ -277,6 +265,12 @@ class MainActivity : ComponentActivity() {
                                 Text("Total gasto", style = MaterialTheme.typography.titleMedium,
                                     color = colors.onSurfaceVariant)
                                 Text(money(paidTotal), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                                val reserved = rows.filter { it.optString("kind") == "reserve" &&
+                                    it.optString("paid_on").startsWith(month.toString()) }.sumOf { it.optLong("amount_cents") }
+                                if (reserved > 0) {
+                                    Text("Reservado no mês: " + money(reserved), color = colors.primary)
+                                    if (limit > 0) Text("Disponível após reservas: " + money(limit - paidTotal - reserved))
+                                }
                                 if (limit > 0) {
                                     val progress = (paidTotal.toDouble() / limit).coerceIn(0.0, 1.0).toFloat()
                                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -516,7 +510,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                4 -> {
+                5 -> {
                     item {
                         OverviewPanel("Participantes") {
                             members.values.forEach { name ->
@@ -529,13 +523,13 @@ class MainActivity : ComponentActivity() {
                     }
                     item {
                         OverviewPanel("Dados e sincronização") {
-                            Text(state.optString("server"), style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { editServer = true }) { Text("Alterar URL do servidor") }
+                            Text(state.optString("server", "Somente neste aparelho"), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { editServer = true }) { Text(if (state.has("token")) "Alterar URL do servidor" else "Conectar ao servidor") }
                             val lastSync = state.optLong("synced_at")
                             val date = java.text.SimpleDateFormat("dd/MM/yyyy 'às' HH:mm", Locale.forLanguageTag("pt-BR"))
-                            Text(if (lastSync == 0L) "Aguardando primeira sincronização"
+                            Text(if (!state.has("token")) "Ao conectar, os registros locais serão compartilhados com a casa." else if (lastSync == 0L) "Aguardando primeira sincronização"
                                 else "Última sincronização: " + date.format(java.util.Date(lastSync)))
-                            OutlinedButton(onClick = { export.launch("gastos-da-casa.csv") }, enabled = !busy) {
+                            OutlinedButton(onClick = { export.launch("gastos-da-casa.csv") }, enabled = state.has("token") && !busy) {
                                 Text("Exportar CSV")
                             }
                         }
@@ -581,7 +575,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(8.dp))
                 Text("Nova conta", fontWeight = FontWeight.Bold)
             }
-        } else if (tab != 4 && tab != 3 && categories.isNotEmpty() && members.containsKey(self)) {
+        } else if (tab < 3 && categories.isNotEmpty() && members.containsKey(self)) {
             Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), horizontalArrangement = Arrangement.End) {
                 ExtendedFloatingActionButton(onClick = { if (!busy) quick = newForm("expense") },
                     icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Gasto") },
@@ -592,7 +586,7 @@ class MainActivity : ComponentActivity() {
         NavigationBar(containerColor = colors.surface, tonalElevation = 0.dp, windowInsets = WindowInsets(0, 0, 0, 0)) {
             dashboardTabs.forEachIndexed { index, title ->
                 NavigationBarItem(selected = tab == index, onClick = { tab = index },
-                    icon = { Icon(dashboardIcons[index], null) }, label = { Text(title, maxLines = 1) },
+                    icon = { Icon(dashboardIcons[index], null) }, label = { Text(title, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                     colors = NavigationBarItemDefaults.colors(indicatorColor = colors.primary,
                         selectedIconColor = colors.onPrimary, selectedTextColor = colors.primary))
             }
@@ -760,7 +754,7 @@ private fun LedgerRow(row: JSONObject, categories: Map<String, String>, members:
 }
 
 @Composable
-private fun Field(value: String, set: (String) -> Unit, label: String, decimal: Boolean = false) {
+internal fun Field(value: String, set: (String) -> Unit, label: String, decimal: Boolean = false) {
     OutlinedTextField(value, set, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Text))
 }

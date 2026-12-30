@@ -29,10 +29,10 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-internal val dashboardTabs = listOf("Início", "Extrato", "Contas", "Resumo")
+internal val dashboardTabs = listOf("Início", "Extrato", "Contas", "Resumo", "Desafios")
 
 internal val dashboardIcons = listOf(Icons.Outlined.Home, Icons.AutoMirrored.Outlined.List,
-    Icons.Outlined.DateRange, Icons.Outlined.Info)
+    Icons.Outlined.DateRange, Icons.Outlined.Info, Icons.Outlined.Star)
 
 private val portuguese = Locale.forLanguageTag("pt-BR")
 
